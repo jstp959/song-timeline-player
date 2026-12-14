@@ -479,7 +479,7 @@ function closePicker() {
   toggle(ui.devices, false);
   pickerPurpose = null;
   refreshControls();
-  if (mode === "playing") say("Now playing", "Place the card on your timeline, then flip it to check.");
+  if (mode === "playing") say("Now playing", "");
   else if (mode === "paused") say("Paused", "Tap ▶ to keep listening, or ⟲ to start over.");
   else readyMessage();
 }
@@ -515,7 +515,7 @@ async function afterStart(myRun, d) {
   say("Starting…", "Waiting for " + d.name + " to start playing.");
   if (await confirmPlaying(myRun, d)) {
     setMode("playing");
-    say("Now playing", "Place the card on your timeline, then flip it to check.");
+    say("Now playing", "");
     if (d.type === "Smartphone") keepPhoneAwake(d);
   } else if (myRun === run) {
     if (d.type === "Smartphone") return phoneAsleep(d);
@@ -605,7 +605,7 @@ async function pauseOrResume() {
     await api("PUT", (wasPlaying ? "/me/player/pause" : "/me/player/play") + q);
     if (myRun !== run) return;
     setMode(wasPlaying ? "paused" : "playing");
-    say(wasPlaying ? "Paused" : "Now playing", wasPlaying ? "Tap ▶ to keep listening, or ⟲ to start over." : "Place the card on your timeline, then flip it to check.");
+    say(wasPlaying ? "Paused" : "Now playing", wasPlaying ? "Tap ▶ to keep listening, or ⟲ to start over." : "");
   } catch (e) {
     if (myRun === run) showError(wasPlaying ? "Couldn't pause" : "Couldn't resume", e);
   }
