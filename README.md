@@ -12,8 +12,9 @@ the title. The answer is printed on the back of the card.
 2. **Scan a card**, then tap ▶. Nothing plays until you tap. The song plays on the
    last device you chose, whatever is already playing, or this phone. Pick from the
    list if it asks.
-3. **Phone not listed?** Tap **Open Spotify on this phone**, let Spotify open, then
-   switch back to the browser. This phone is selected; tap ▶ to play.
+3. **Phone asleep or not listed?** iPhones put Spotify to sleep in the background. Tap
+   **▶ Play on this phone**, let Spotify open, then switch back to the browser. The
+   song starts here, and repeats until the next card so the phone stays reachable.
 4. The big button pauses and resumes the song, and **⟲ From the start** replays it.
    **Change speaker** moves the song to another device without restarting it.
 5. **📷 Scan next card** scans the next card without leaving the page. Allow camera
@@ -22,7 +23,7 @@ the title. The answer is printed on the back of the card.
    phone, use its volume buttons.
 7. Guess the year, place the card on your timeline, then flip it to check.
 
-Tip: play through a speaker or TV. On a phone, the lock screen shows the song title.
+Tip: play through a speaker, TV or computer. It's more reliable than a phone, and a phone's lock screen shows the song title.
 
 ## Privacy
 

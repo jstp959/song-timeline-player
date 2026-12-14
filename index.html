@@ -88,7 +88,7 @@
   <div id="devices" class="hidden"></div>
   <div class="row">
     <button class="pill primary hidden" id="connectBtn">Connect Spotify</button>
-    <button class="pill primary hidden" id="wakeBtn">Open Spotify on this phone</button>
+    <button class="pill primary hidden" id="wakeBtn">▶ Play on this phone</button>
     <button class="pill primary hidden" id="scanBtn">📷 Scan next card</button>
     <button class="pill hidden" id="restartBtn">⟲ From the start</button>
     <button class="pill hidden" id="deviceBtn">Change speaker</button>
@@ -299,7 +299,7 @@ function readyMessage() {
   if (!track) return say("Ready", "Scan a card with your camera to play its song.");
   if (device) say("Card ready", "Tap ▶ to play on " + device.name + ".");
   else if (devices.length) say("Card ready", "Tap ▶ and choose where it should play.");
-  else say("Card ready", "Open Spotify on this phone or on a speaker, then tap ▶.");
+  else say("Card ready", "No Spotify device found. Tap ▶ Play on this phone, or open Spotify on a speaker.");
 }
 
 // ------------------------------------------------------------------ auth (PKCE)
@@ -376,6 +376,8 @@ async function api(method, path, body) {
     const err = (data && data.error) || {};
     log(label + " → " + res.status + (err.reason ? " " + err.reason : err.message ? " " + err.message : ""));
     if (res.status === 429) { await sleep(1000 * Number(res.headers.get("Retry-After") || 1)); continue; }
+    // Spotify returns 500/502/503 briefly while a device is connecting; retry before giving up.
+    if (res.status >= 500 && attempt < 2) { await sleep(700 * (attempt + 1)); continue; }
     if (res.status === 401 && attempt === 0) { const t = loadToken(); if (t) { t.expires_at = 0; saveToken(t); } continue; }
     if (res.ok) return data;
     let message = "Spotify error " + res.status + ": " + (err.message || "unknown");
@@ -452,7 +454,7 @@ function renderPicker() {
   if (!devices.some(d => d.type === "Smartphone")) {
     const hint = document.createElement("p");
     hint.className = "hint";
-    hint.textContent = "Don't see this phone? Tap “Open Spotify on this phone”, then come back to this tab.";
+    hint.textContent = "Don't see this phone? Tap “▶ Play on this phone”: Spotify opens, then come back to this tab.";
     ui.devices.append(hint);
   }
   toggle(ui.wake, !devices.some(d => d.type === "Smartphone"));
@@ -501,7 +503,8 @@ async function confirmPlaying(myRun, d) {
   for (let i = 0; i < 6; i++) {
     await sleep(i === 0 ? 500 : 800);
     if (myRun !== run) return false;
-    const state = await api("GET", "/me/player");
+    let state = null;
+    try { state = await api("GET", "/me/player"); } catch (e) { continue; }
     // Only is_playing and device are read; the track itself is ignored so nothing is revealed.
     if (state && state.is_playing && state.device && state.device.id === d.id) return true;
   }
@@ -513,12 +516,28 @@ async function afterStart(myRun, d) {
   if (await confirmPlaying(myRun, d)) {
     setMode("playing");
     say("Now playing", "Place the card on your timeline, then flip it to check.");
+    if (d.type === "Smartphone") keepPhoneAwake(d);
   } else if (myRun === run) {
+    if (d.type === "Smartphone") return phoneAsleep(d);
     setMode("ready");
     say("Not playing yet",
       `Spotify accepted the song but ${d.name} hasn't started. Open Spotify on ${d.name}, then tap ▶ to try again.`, true);
-    toggle(ui.wake, d.type === "Smartphone");
   }
+}
+
+// iOS suspends the Spotify app (and it drops off Spotify Connect) soon after music stops.
+// Repeating the current song until the next card keeps the phone reachable.
+async function keepPhoneAwake(d) {
+  try { await api("PUT", "/me/player/repeat?state=track&device_id=" + encodeURIComponent(d.id)); }
+  catch (e) { /* not essential */ }
+}
+
+const UNREACHABLE = new Set([400, 404, 500, 502, 503]);
+function phoneAsleep(d) {
+  setMode("ready");
+  say("This phone's Spotify is asleep",
+    "iPhones pause Spotify in the background, so it can't be reached right now. Tap ▶ Play on this phone: Spotify opens, then come back here and the song starts.", true);
+  toggle(ui.wake, true);
 }
 
 // Start this card's song from the beginning on the chosen device (explicit user action only).
@@ -539,19 +558,26 @@ async function playCard() {
     try {
       await api("PUT", "/me/player/play?device_id=" + encodeURIComponent(d.id), body);
     } catch (e) {
-      if (e.status !== 404 && e.status !== 502) throw e;
+      if (!UNREACHABLE.has(e.status)) throw e;
       // Device is idle or asleep: transfer playback to it, then try again.
       say("Waking " + d.name + "…", "");
-      await api("PUT", "/me/player", { device_ids: [d.id], play: false });
-      await sleep(800);
-      await api("PUT", "/me/player/play?device_id=" + encodeURIComponent(d.id), body);
+      try {
+        await api("PUT", "/me/player", { device_ids: [d.id], play: false });
+        await sleep(800);
+        await api("PUT", "/me/player/play?device_id=" + encodeURIComponent(d.id), body);
+      } catch (e2) {
+        if (myRun !== run) return;
+        if (UNREACHABLE.has(e2.status) && d.type === "Smartphone") return phoneAsleep(d);
+        throw e2;
+      }
     }
     started = true;
     await afterStart(myRun, d);
   } catch (e) {
     if (myRun !== run) return;
-    if (e.status === 404) { setDevice(null); localStorage.removeItem(K.device); }
     showError("Not playing", e);
+    if (UNREACHABLE.has(e.status)) say("Couldn't reach " + (device ? device.name : "the speaker"),
+      "Make sure Spotify is open on it, or tap Change speaker.", true);
   }
 }
 
@@ -614,7 +640,8 @@ async function onCard() {
   } catch (e) { showError("Couldn't reach Spotify", e); }
 }
 
-// Back from opening the Spotify app: select this phone if it now shows up. Never auto-plays.
+// Back from opening the Spotify app: select this phone and, if a card is loaded, play it here
+// straight away. The phone only stays listed briefly, so waiting for another tap often fails.
 async function afterWake() {
   const myRun = ++run;
   const wasMode = mode === "busy" ? "ready" : mode;
@@ -622,25 +649,23 @@ async function afterWake() {
   say("Looking for this phone…", "");
   try {
     let phone = null;
-    for (let i = 0; i < 8 && !phone; i++) {
-      if (i) await sleep(1000);
-      const list = await listDevices();
+    for (let i = 0; i < 12 && !phone; i++) {
+      if (i) await sleep(700);
+      let list = [];
+      try { list = await listDevices(); } catch (e) { continue; }
       if (myRun !== run) return;
       phone = list.find(d => d.type === "Smartphone" && d.is_active) || list.find(d => d.type === "Smartphone");
     }
     if (!phone) {
       setMode(wasMode);
-      return say("Phone not found yet", "Spotify didn't list this phone. Open Spotify again, play anything for a second, come back, and tap Change speaker.", true);
+      toggle(ui.wake, true);
+      return say("Phone not found yet", "Spotify didn't list this phone. Tap ▶ Play on this phone again and wait a second in Spotify before coming back.", true);
     }
     toggle(ui.wake, false);
-    if (started && (wasMode === "playing" || wasMode === "paused") && (!device || device.id !== phone.id)) {
-      setDevice(phone);
-      setMode(wasMode);
-      return say("This phone is ready", "Tap Change speaker → " + phone.name + " to move the song here.");
-    }
     setDevice(phone);
+    if (started && (wasMode === "playing" || wasMode === "paused")) return moveTo(phone, true);
+    if (track) return playCard();
     setMode(wasMode);
-    if (wasMode === "playing" || wasMode === "paused") return;
     readyMessage();
   } catch (e) { if (myRun === run) showError("Couldn't reach Spotify", e); }
 }
@@ -656,10 +681,12 @@ ui.device.onclick = () => openPicker("switch");
 ui.scan.onclick = () => openScanner();
 ui.scanClose.onclick = () => closeScanner();
 ui.chip.onclick = () => openPicker("switch");
+// Opens the Spotify app to wake it. On return, this phone is selected and, if a card is
+// loaded, its song starts right away (the user asked for it to play here).
 ui.wake.onclick = () => {
   wakePending = true;
   log("opening Spotify app");
-  say("Come back after Spotify opens", "When Spotify is open, return to this tab.");
+  say("Come back after Spotify opens", "When Spotify is open, return to this tab. The song starts here.");
   location.href = "spotify:";
 };
 ui.logout.onclick = () => {
