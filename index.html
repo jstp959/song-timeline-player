@@ -8,58 +8,85 @@
 <meta name="theme-color" content="#0b0b0f">
 <title>Music card player</title>
 <style>
-  :root { --bg:#0b0b0f; --fg:#f4f4f6; --dim:#a3a3ad; --pink:#ff2d95; --cyan:#00d1ff; --yellow:#ffe600; --orange:#ff7a00; --violet:#9b5cff; }
+  :root { --bg:#0b0b0f; --fg:#f4f4f6; --dim:#a3a3ad; --pink:#ff2d95; --cyan:#00d1ff; --yellow:#ffe600; --orange:#ff7a00; --violet:#9b5cff; --green:#3dff8b; }
   * { box-sizing:border-box; }
-  html,body { margin:0; height:100%; background:var(--bg); color:var(--fg);
+  html,body { margin:0; min-height:100%; background:var(--bg); color:var(--fg);
     font:16px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; -webkit-tap-highlight-color:transparent; }
-  main { min-height:100%; display:flex; flex-direction:column; align-items:center; justify-content:center;
-    gap:28px; padding:32px 20px calc(32px + env(safe-area-inset-bottom)); text-align:center; }
-  .disc { position:relative; width:min(78vw,340px); aspect-ratio:1; display:grid; place-items:center; }
-  .ring { position:absolute; border-radius:50%; border:3px solid transparent; }
+  main { min-height:100vh; display:flex; flex-direction:column; align-items:center; justify-content:center;
+    gap:20px; padding:28px 20px calc(28px + env(safe-area-inset-bottom)); text-align:center; }
+
+  .disc { position:relative; width:min(72vw,320px); aspect-ratio:1; display:grid; place-items:center; }
+  .ring { position:absolute; border-radius:50%; border:3px solid transparent; transition:opacity .3s; }
   .r1 { inset:0;   border-top-color:var(--pink);   border-left-color:var(--pink); }
   .r2 { inset:7%;  border-right-color:var(--cyan); border-bottom-color:var(--cyan); border-top-color:var(--cyan); }
   .r3 { inset:14%; border-left-color:var(--yellow); border-bottom-color:var(--yellow); }
   .r4 { inset:21%; border-top-color:var(--orange); border-right-color:var(--orange); }
   .r5 { inset:28%; border-bottom-color:var(--violet); border-left-color:var(--violet); border-top-color:var(--violet); }
-  .playing .ring { animation:spin 6s linear infinite; }
-  .playing .r2 { animation-duration:8s; animation-direction:reverse; }
-  .playing .r3 { animation-duration:5s; }
-  .playing .r4 { animation-duration:9s; animation-direction:reverse; }
-  .playing .r5 { animation-duration:7s; }
+  .disc.idle .ring { opacity:.35; }
+  .disc.playing .ring { animation:spin 6s linear infinite; }
+  .disc.playing .r2 { animation-duration:8s; animation-direction:reverse; }
+  .disc.playing .r3 { animation-duration:5s; }
+  .disc.playing .r4 { animation-duration:9s; animation-direction:reverse; }
+  .disc.playing .r5 { animation-duration:7s; }
+  .disc.busy .ring { animation:pulse 1.1s ease-in-out infinite; }
+  .disc.busy .r2 { animation-delay:.15s; } .disc.busy .r3 { animation-delay:.3s; }
+  .disc.busy .r4 { animation-delay:.45s; } .disc.busy .r5 { animation-delay:.6s; }
   @keyframes spin { to { transform:rotate(360deg); } }
-  @media (prefers-reduced-motion: reduce) { .playing .ring { animation:none; } }
-  button.big { position:relative; z-index:1; width:42%; aspect-ratio:1; border-radius:50%; border:0; cursor:pointer;
-    background:var(--fg); color:var(--bg); font-size:clamp(28px,9vw,44px); font-weight:800; display:grid; place-items:center; }
-  button.big:disabled { opacity:.45; }
-  button.big:active { transform:scale(.96); }
-  h1 { margin:0; font-size:22px; font-weight:800; letter-spacing:.2px; }
-  #msg { margin:0; color:var(--dim); max-width:34ch; min-height:3em; }
+  @keyframes pulse { 0%,100% { opacity:.25; } 50% { opacity:1; } }
+  @media (prefers-reduced-motion: reduce) { .disc .ring { animation:none !important; } }
+
+  button.big { position:relative; z-index:1; width:44%; aspect-ratio:1; border-radius:50%; border:0; cursor:pointer;
+    background:var(--fg); color:var(--bg); font-size:clamp(30px,10vw,46px); font-weight:800;
+    display:grid; place-items:center; transition:transform .08s, background .2s; touch-action:manipulation; }
+  button.big:active { transform:scale(.92); background:#d9d9e0; }
+  button.big:disabled { opacity:.5; }
+  .disc.busy button.big:disabled { opacity:1; }
+  .disc.playing button.big { background:var(--green); }
+  .spinner { width:38%; aspect-ratio:1; border-radius:50%; border:5px solid #0b0b0f33; border-top-color:#0b0b0f;
+    animation:spin .8s linear infinite; }
+
+  h1 { margin:0; font-size:22px; font-weight:800; }
+  #msg { margin:0; color:var(--dim); max-width:36ch; min-height:2.8em; }
+  #msg.error { color:#fff; background:#5a1630; border:1px solid #ff2d95; border-radius:12px; padding:10px 14px; }
+  #devicechip { color:var(--dim); font-size:14px; }
+  #devicechip b { color:var(--fg); font-weight:600; }
   .row { display:flex; gap:10px; flex-wrap:wrap; justify-content:center; }
   button.pill { border:1px solid #3a3a44; background:#17171d; color:var(--fg); border-radius:999px;
-    padding:10px 16px; font-size:15px; cursor:pointer; }
+    padding:11px 16px; font-size:15px; cursor:pointer; touch-action:manipulation; transition:transform .08s; }
+  button.pill:active { transform:scale(.95); }
   button.pill.primary { background:var(--fg); color:var(--bg); border-color:var(--fg); font-weight:700; }
-  #devices { display:flex; flex-direction:column; gap:8px; width:min(90vw,360px); }
+  #devices { display:flex; flex-direction:column; gap:8px; width:min(92vw,380px); }
   #devices button { text-align:left; }
+  #devices .hint { color:var(--dim); font-size:13px; margin:4px 0 0; }
+  details { width:min(92vw,380px); color:#6c6c76; font-size:12px; text-align:left; }
+  details summary { cursor:pointer; text-align:center; }
+  #log { margin:8px 0 0; padding-left:18px; font-family:ui-monospace,Menlo,monospace; }
   .hidden { display:none !important; }
   small { color:#6c6c76; }
 </style>
 </head>
 <body>
 <main>
-  <div class="disc" id="disc">
+  <div class="disc idle" id="disc">
     <div class="ring r1"></div><div class="ring r2"></div><div class="ring r3"></div><div class="ring r4"></div><div class="ring r5"></div>
     <button class="big" id="bigBtn" aria-label="Play">▶</button>
   </div>
   <h1 id="title">Music card player</h1>
-  <p id="msg"></p>
+  <p id="msg" role="status" aria-live="polite"></p>
+  <div id="devicechip" class="hidden">Plays on <b id="devicename"></b></div>
   <div id="devices" class="hidden"></div>
-  <div class="row" id="controls">
-    <button class="pill hidden" id="connectBtn">Connect Spotify</button>
+  <div class="row">
+    <button class="pill primary hidden" id="connectBtn">Connect Spotify</button>
+    <button class="pill primary hidden" id="wakeBtn">Open Spotify on this phone</button>
     <button class="pill hidden" id="restartBtn">⟲ From the start</button>
-    <button class="pill hidden" id="deviceBtn">Speaker / device</button>
-    <button class="pill hidden" id="logoutBtn">Log out</button>
+    <button class="pill hidden" id="deviceBtn">Change speaker</button>
   </div>
   <small>Scan a card to play. The answer is on the back of the card.</small>
+  <details>
+    <summary>Troubleshooting</summary>
+    <ol id="log"></ol>
+    <div class="row" style="margin-top:8px"><button class="pill" id="logoutBtn">Log out of Spotify</button></div>
+  </details>
 </main>
 <script>
 "use strict";
@@ -70,34 +97,59 @@ const REDIRECT_URI = location.origin + location.pathname;
 const API = "https://api.spotify.com/v1";
 const K = { token: "hp.token", device: "hp.device", pending: "hp.pending", verifier: "hp.verifier", state: "hp.state" };
 const TRACK_RE = /^[A-Za-z0-9]{22}$/;
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
 const $ = (id) => document.getElementById(id);
-const ui = { disc: $("disc"), big: $("bigBtn"), title: $("title"), msg: $("msg"), devices: $("devices"),
-  connect: $("connectBtn"), restart: $("restartBtn"), device: $("deviceBtn"), logout: $("logoutBtn") };
+const ui = { disc: $("disc"), big: $("bigBtn"), title: $("title"), msg: $("msg"), chip: $("devicechip"),
+  chipName: $("devicename"), devices: $("devices"), connect: $("connectBtn"), wake: $("wakeBtn"),
+  restart: $("restartBtn"), device: $("deviceBtn"), logout: $("logoutBtn"), log: $("log") };
 
-let track = null;       // current card's track id (never shown)
-let deviceId = null;
-let isPlaying = false;
-let paused = false;     // paused mid-song (resume instead of restart)
+// State. The track id is never displayed and track details are never requested.
+let track = null;
+let device = null;          // {id, name, type}
+let mode = "idle";          // idle | busy | playing | paused
+let busyRun = 0;            // increments to cancel stale flows
+let wakePending = false;
 
 class UserError extends Error {}
 
-// ------------------------------------------------------------------ UI
-function show(title, msg) { ui.title.textContent = title; ui.msg.textContent = msg || ""; }
-function setPlaying(on) {
-  isPlaying = on;
-  ui.disc.classList.toggle("playing", on);
-  ui.big.textContent = on ? "❚❚" : "▶";
-  ui.big.setAttribute("aria-label", on ? "Pause" : "Play");
+// ------------------------------------------------------------------ UI helpers
+function log(text) {
+  const li = document.createElement("li");
+  li.textContent = new Date().toLocaleTimeString() + "  " + text;
+  ui.log.prepend(li);
+  while (ui.log.children.length > 15) ui.log.lastChild.remove();
+}
+function say(title, msg, isError) {
+  ui.title.textContent = title;
+  ui.msg.textContent = msg || "";
+  ui.msg.classList.toggle("error", !!isError);
 }
 function toggle(el, on) { el.classList.toggle("hidden", !on); }
+function setMode(m) {
+  mode = m;
+  ui.disc.className = "disc " + ({ idle: "idle", busy: "busy", playing: "playing", paused: "idle" })[m];
+  ui.big.disabled = m === "busy";
+  ui.big.replaceChildren();
+  if (m === "busy") { const s = document.createElement("div"); s.className = "spinner"; ui.big.append(s); }
+  else ui.big.textContent = m === "playing" ? "❚❚" : "▶";
+  ui.big.setAttribute("aria-label", m === "playing" ? "Pause" : "Play");
+  refreshControls();
+}
 function refreshControls() {
   const authed = !!loadToken();
   toggle(ui.connect, !authed);
-  toggle(ui.logout, authed);
+  toggle(ui.restart, authed && !!track && (mode === "playing" || mode === "paused"));
   toggle(ui.device, authed);
-  toggle(ui.restart, authed && !!track);
-  ui.big.disabled = !authed || !track;
+  toggle(ui.chip, authed && !!device);
+  if (device) ui.chipName.textContent = device.name;
+  if (!authed) ui.big.disabled = true;
+}
+function hidePicker() { toggle(ui.devices, false); toggle(ui.wake, false); }
+function showError(title, e) {
+  setMode("idle");
+  say(title, e instanceof UserError ? e.message : "Something went wrong: " + e.message, true);
+  log("error: " + e.message);
 }
 
 // ------------------------------------------------------------------ auth (PKCE)
@@ -124,11 +176,11 @@ async function tokenRequest(params) {
     body: new URLSearchParams({ client_id: CLIENT_ID, ...params }),
   });
   const data = await res.json().catch(() => ({}));
+  log("token " + params.grant_type + " → " + res.status);
   if (!res.ok) throw new UserError("Spotify login failed: " + (data.error_description || data.error || res.status));
   data.expires_at = Date.now() + (data.expires_in - 60) * 1000;
   return data;
 }
-
 function loadToken() { try { return JSON.parse(localStorage.getItem(K.token)); } catch { return null; } }
 function saveToken(t) { localStorage.setItem(K.token, JSON.stringify(t)); }
 
@@ -164,108 +216,168 @@ async function accessToken() {
 
 // ------------------------------------------------------------------ Spotify API
 async function api(method, path, body) {
+  const label = method + " " + path.split("?")[0].replace(API, "");
   for (let attempt = 0; attempt < 3; attempt++) {
     const res = await fetch(API + path, {
       method, headers: { Authorization: "Bearer " + await accessToken(), ...(body ? { "Content-Type": "application/json" } : {}) },
       body: body ? JSON.stringify(body) : undefined,
     });
-    if (res.status === 429) { await new Promise(r => setTimeout(r, 1000 * Number(res.headers.get("Retry-After") || 1))); continue; }
-    if (res.status === 401) { const t = loadToken(); if (t) { t.expires_at = 0; saveToken(t); } if (attempt === 0) continue; }
     const data = res.status === 204 ? null : await res.json().catch(() => null);
-    if (res.ok) return data;
     const err = (data && data.error) || {};
-    const reason = err.reason || "";
-    if (res.status === 403 && reason === "PREMIUM_REQUIRED") throw new UserError("Playing songs needs Spotify Premium on this account.");
-    if (res.status === 403) throw new UserError("Spotify refused (403). Is this account added under User Management in the Spotify app dashboard? " + (err.message || ""));
-    if (res.status === 404) { const e = new UserError("That speaker/device isn't available right now."); e.noDevice = true; throw e; }
-    throw new UserError("Spotify error " + res.status + ": " + (err.message || "unknown"));
+    log(label + " → " + res.status + (err.reason ? " " + err.reason : err.message ? " " + err.message : ""));
+    if (res.status === 429) { await sleep(1000 * Number(res.headers.get("Retry-After") || 1)); continue; }
+    if (res.status === 401 && attempt === 0) { const t = loadToken(); if (t) { t.expires_at = 0; saveToken(t); } continue; }
+    if (res.ok) return data;
+    if (res.status === 403 && err.reason === "PREMIUM_REQUIRED") throw new UserError("Playing songs needs Spotify Premium on this account.");
+    if (res.status === 403) throw new UserError("Spotify refused (403): " + (err.message || "") + ". Is this Spotify account added under User Management in the Spotify developer dashboard?");
+    const e = new UserError("Spotify error " + res.status + ": " + (err.message || "unknown"));
+    e.status = res.status; e.reason = err.reason;
+    throw e;
   }
-  throw new UserError("Spotify is busy; try again in a moment.");
+  throw new UserError("Spotify is busy. Try again in a moment.");
 }
 
 async function listDevices() {
   const data = await api("GET", "/me/player/devices");
-  return ((data && data.devices) || []).filter(d => !d.is_restricted && d.id);
+  return ((data && data.devices) || []).filter(d => d.id && !d.is_restricted);
 }
 
+// Prefer: the saved choice, then whatever is already playing, then a phone, then the only device.
+function defaultDevice(devices) {
+  const saved = localStorage.getItem(K.device);
+  return devices.find(d => d.id === saved)
+    || devices.find(d => d.is_active)
+    || (devices.filter(d => d.type === "Smartphone").length === 1 && devices.find(d => d.type === "Smartphone"))
+    || (devices.length === 1 && devices[0])
+    || null;
+}
+
+function rememberDevice(d) {
+  device = { id: d.id, name: d.name, type: d.type };
+  localStorage.setItem(K.device, d.id);
+  refreshControls();
+}
+
+// Show the device list. Resolves with the chosen device, or null if the user chose to wake Spotify / refresh.
 function pickDevice(devices) {
   return new Promise((resolve) => {
     ui.devices.replaceChildren();
-    for (const d of devices) {
+    const sorted = [...devices].sort((a, b) => (b.type === "Smartphone") - (a.type === "Smartphone"));
+    for (const d of sorted) {
       const b = document.createElement("button");
-      b.className = "pill" + (d.id === deviceId ? " primary" : "");
-      b.textContent = `${d.name} (${d.type.toLowerCase()})${d.is_active ? " · active" : ""}`;
-      b.onclick = () => { toggle(ui.devices, false); resolve(d.id); };
+      b.className = "pill" + (device && d.id === device.id ? " primary" : "");
+      const icon = d.type === "Smartphone" ? "📱" : d.type === "Computer" ? "💻" : "🔈";
+      b.textContent = `${icon}  ${d.name}${d.is_active ? "  · active" : ""}`;
+      b.onclick = () => { hidePicker(); resolve(d); };
       ui.devices.append(b);
     }
+    const refresh = document.createElement("button");
+    refresh.className = "pill";
+    refresh.textContent = "↻  Refresh list";
+    refresh.onclick = () => { hidePicker(); resolve(null); };
+    ui.devices.append(refresh);
+    if (!devices.some(d => d.type === "Smartphone")) {
+      const hint = document.createElement("p");
+      hint.className = "hint";
+      hint.textContent = "Don't see this phone? Tap “Open Spotify on this phone”, then come back to this tab.";
+      ui.devices.append(hint);
+    }
     toggle(ui.devices, true);
+    toggle(ui.wake, true);
   });
 }
 
-async function chooseDevice(forcePicker) {
-  const devices = await listDevices();
-  if (!devices.length) {
-    throw new UserError("No Spotify device found. Open the Spotify app on this phone or the speaker/computer you want to play on, then tap ▶.");
-  }
-  const saved = localStorage.getItem(K.device);
-  let id = null;
-  if (!forcePicker) {
-    if (saved && devices.some(d => d.id === saved)) id = saved;
-    else if (devices.length === 1) id = devices[0].id;
-    else { const active = devices.find(d => d.is_active); if (active) id = active.id; }
-  }
-  if (!id) {
-    show("Where should it play?", "Pick a speaker or device. You can change it later.");
-    id = await pickDevice(devices);
-  }
-  localStorage.setItem(K.device, id);
-  deviceId = id;
-  return id;
-}
-
-// ------------------------------------------------------------------ actions
-async function play(fromStart) {
-  if (!track) return;
-  ui.big.disabled = true;
-  try {
-    const id = deviceId || await chooseDevice(false);
-    show("Starting…", "");
-    try {
-      await api("PUT", "/me/player/play?device_id=" + encodeURIComponent(id),
-        fromStart || !isPlaying ? { uris: ["spotify:track:" + track], position_ms: 0 } : undefined);
-    } catch (e) {
-      if (!e.noDevice) throw e;
-      deviceId = null; localStorage.removeItem(K.device);
-      const again = await chooseDevice(true);
-      await api("PUT", "/me/player/play?device_id=" + encodeURIComponent(again), { uris: ["spotify:track:" + track], position_ms: 0 });
+// ------------------------------------------------------------------ flows
+async function resolveDevice(run, forcePicker) {
+  for (let i = 0; i < 20; i++) {
+    say("Finding your speaker…", "Checking which Spotify devices are available.");
+    const devices = await listDevices();
+    if (run !== busyRun) return null;
+    if (!forcePicker) {
+      const d = defaultDevice(devices);
+      if (d) { rememberDevice(d); return d; }
     }
-    setPlaying(true);
-    show("Now playing", "Place the card on your timeline, then flip it to check.");
+    if (!devices.length) {
+      setMode("idle");
+      say("Open Spotify first",
+        "Spotify isn't open on any device. Tap “Open Spotify on this phone” (or open it on a speaker or computer), then come back here. The song starts by itself.");
+      toggle(ui.wake, true);
+      toggle(ui.devices, false);
+      return null; // resumes when the page becomes visible again
+    }
+    setMode("idle");
+    say("Where should it play?", "Pick a speaker. This phone is shown as 📱.");
+    const chosen = await pickDevice(devices);
+    if (run !== busyRun) return null;
+    if (chosen) { rememberDevice(chosen); return chosen; }
+    forcePicker = false;
+    setMode("busy");
+  }
+  return null;
+}
+
+async function confirmPlaying(run, d) {
+  for (let i = 0; i < 6; i++) {
+    await sleep(i === 0 ? 500 : 800);
+    if (run !== busyRun) return false;
+    const state = await api("GET", "/me/player");
+    // Only is_playing and device are read; the track itself is ignored so nothing is revealed.
+    if (state && state.is_playing && state.device && state.device.id === d.id) return true;
+  }
+  return false;
+}
+
+async function startTrack(forcePicker) {
+  if (!track) return;
+  const run = ++busyRun;
+  hidePicker();
+  setMode("busy");
+  try {
+    const d = await resolveDevice(run, forcePicker);
+    if (!d || run !== busyRun) return;
+    setMode("busy");
+    say("Starting…", "Sending the song to " + d.name + ".");
+    const body = { uris: ["spotify:track:" + track], position_ms: 0 };
+    try {
+      await api("PUT", "/me/player/play?device_id=" + encodeURIComponent(d.id), body);
+    } catch (e) {
+      if (e.status !== 404 && e.status !== 502) throw e;
+      // Device is idle or asleep: transfer playback to it, then try again.
+      say("Waking " + d.name + "…", "");
+      await api("PUT", "/me/player", { device_ids: [d.id], play: false });
+      await sleep(800);
+      await api("PUT", "/me/player/play?device_id=" + encodeURIComponent(d.id), body);
+    }
+    say("Starting…", "Waiting for " + d.name + " to start playing.");
+    if (await confirmPlaying(run, d)) {
+      setMode("playing");
+      say("Now playing", "Place the card on your timeline, then flip it to check.");
+    } else if (run === busyRun) {
+      setMode("idle");
+      say("Not playing yet",
+        `Spotify accepted the song but ${d.name} hasn't started. Open Spotify on ${d.name}, then tap ▶ to try again.`, true);
+      toggle(ui.wake, d.type === "Smartphone");
+    }
   } catch (e) {
-    setPlaying(false);
-    show("Not playing", e instanceof UserError ? e.message : "Something went wrong: " + e.message);
-  } finally {
-    ui.big.disabled = false;
-    refreshControls();
+    if (run !== busyRun) return;
+    if (e.status === 404) { localStorage.removeItem(K.device); device = null; }
+    showError("Not playing", e);
   }
 }
 
-async function pause() {
+async function pauseOrResume() {
+  const run = ++busyRun;
+  const wasPlaying = mode === "playing";
+  setMode("busy");
   try {
-    await api("PUT", "/me/player/pause" + (deviceId ? "?device_id=" + encodeURIComponent(deviceId) : ""));
-    setPlaying(false);
-    show("Paused", "Tap ▶ to keep listening, or ⟲ to start over.");
-    paused = true;
-  } catch (e) { show("Couldn't pause", e.message); }
-}
-
-async function resume() {
-  try {
-    await api("PUT", "/me/player/play" + (deviceId ? "?device_id=" + encodeURIComponent(deviceId) : ""));
-    setPlaying(true);
-    show("Now playing", "Place the card on your timeline, then flip it to check.");
-    paused = false;
-  } catch (e) { show("Couldn't resume", e.message); }
+    const q = device ? "?device_id=" + encodeURIComponent(device.id) : "";
+    await api("PUT", (wasPlaying ? "/me/player/pause" : "/me/player/play") + q);
+    if (run !== busyRun) return;
+    setMode(wasPlaying ? "paused" : "playing");
+    say(wasPlaying ? "Paused" : "Now playing", wasPlaying ? "Tap ▶ to keep listening, or ⟲ to start over." : "Place the card on your timeline, then flip it to check.");
+  } catch (e) {
+    if (run === busyRun) showError(wasPlaying ? "Couldn't pause" : "Couldn't resume", e);
+  }
 }
 
 function readTrackFromHash() {
@@ -275,34 +387,54 @@ function readTrackFromHash() {
 
 async function onCard() {
   track = readTrackFromHash();
-  paused = false;
-  setPlaying(false);
-  refreshControls();
+  busyRun++;
+  hidePicker();
+  setMode("idle");
   if (!loadToken()) {
-    show("Connect Spotify", "One-time setup on this phone: log in so cards can play songs on your speaker or phone.");
+    say("Connect Spotify", "One-time setup on this phone: log in so cards can play songs.");
     return;
   }
   if (!track) {
-    show("Ready", location.hash ? "That doesn't look like a card code. Try scanning again." : "Scan a card with your camera to play its song.");
+    say("Ready", location.hash ? "That doesn't look like a card code. Try scanning again." : "Scan a card with your camera to play its song.");
     return;
   }
-  await play(true);
+  await startTrack(false);
 }
 
-ui.big.onclick = () => { if (isPlaying) pause(); else if (paused) resume(); else play(true); };
-ui.restart.onclick = () => play(true);
-ui.connect.onclick = () => login();
-ui.logout.onclick = () => { localStorage.removeItem(K.token); localStorage.removeItem(K.device); deviceId = null; setPlaying(false); onCard(); };
-ui.device.onclick = async () => {
-  try { await chooseDevice(true); show("Device set", track ? "Tap ▶ to play here." : "Scan a card to play."); }
-  catch (e) { show("No device", e.message); }
+// ------------------------------------------------------------------ events
+ui.big.onclick = () => {
+  if (mode === "playing" || mode === "paused") pauseOrResume();
+  else startTrack(false);
 };
+ui.restart.onclick = () => startTrack(false);
+ui.connect.onclick = () => login();
+ui.device.onclick = () => (track ? startTrack(true) : (async () => {
+  const run = ++busyRun; setMode("busy");
+  try { const d = await resolveDevice(run, true); if (d) { setMode("idle"); say("Speaker set", "Scan a card to play on " + d.name + "."); } }
+  catch (e) { showError("No speaker", e); }
+})());
+ui.wake.onclick = () => {
+  wakePending = true;
+  log("opening Spotify app");
+  say("Come back after Spotify opens", "When Spotify is open, return to this tab. The song starts by itself.");
+  location.href = "spotify:";
+};
+ui.logout.onclick = () => {
+  localStorage.removeItem(K.token); localStorage.removeItem(K.device);
+  device = null; log("logged out"); onCard();
+};
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState !== "visible" || !wakePending) return;
+  wakePending = false;
+  log("back from Spotify");
+  if (track) setTimeout(() => startTrack(false), 600);
+});
 window.addEventListener("hashchange", onCard);
 
 (async () => {
-  if (CLIENT_ID.startsWith("__")) { show("Not configured", "This page has not been set up yet."); ui.big.disabled = true; return; }
+  if (CLIENT_ID.startsWith("__")) { say("Not configured", "This page has not been set up yet."); ui.big.disabled = true; return; }
   try { await handleRedirect(); }
-  catch (e) { show("Login problem", e.message); refreshControls(); return; }
+  catch (e) { showError("Login problem", e); return; }
   await onCard();
 })();
 </script>
