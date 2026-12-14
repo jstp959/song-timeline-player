@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#0b0b0f">
+<title>Music card player</title>
+<style>
+  :root { --bg:#0b0b0f; --fg:#f4f4f6; --dim:#a3a3ad; --pink:#ff2d95; --cyan:#00d1ff; --yellow:#ffe600; --orange:#ff7a00; --violet:#9b5cff; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--fg);
+    font:16px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; -webkit-tap-highlight-color:transparent; }
+  main { min-height:100%; display:flex; flex-direction:column; align-items:center; justify-content:center;
+    gap:28px; padding:32px 20px calc(32px + env(safe-area-inset-bottom)); text-align:center; }
+  .disc { position:relative; width:min(78vw,340px); aspect-ratio:1; display:grid; place-items:center; }
+  .ring { position:absolute; border-radius:50%; border:3px solid transparent; }
+  .r1 { inset:0;   border-top-color:var(--pink);   border-left-color:var(--pink); }
+  .r2 { inset:7%;  border-right-color:var(--cyan); border-bottom-color:var(--cyan); border-top-color:var(--cyan); }
+  .r3 { inset:14%; border-left-color:var(--yellow); border-bottom-color:var(--yellow); }
+  .r4 { inset:21%; border-top-color:var(--orange); border-right-color:var(--orange); }
+  .r5 { inset:28%; border-bottom-color:var(--violet); border-left-color:var(--violet); border-top-color:var(--violet); }
+  .playing .ring { animation:spin 6s linear infinite; }
+  .playing .r2 { animation-duration:8s; animation-direction:reverse; }
+  .playing .r3 { animation-duration:5s; }
+  .playing .r4 { animation-duration:9s; animation-direction:reverse; }
+  .playing .r5 { animation-duration:7s; }
+  @keyframes spin { to { transform:rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .playing .ring { animation:none; } }
+  button.big { position:relative; z-index:1; width:42%; aspect-ratio:1; border-radius:50%; border:0; cursor:pointer;
+    background:var(--fg); color:var(--bg); font-size:clamp(28px,9vw,44px); font-weight:800; display:grid; place-items:center; }
+  button.big:disabled { opacity:.45; }
+  button.big:active { transform:scale(.96); }
+  h1 { margin:0; font-size:22px; font-weight:800; letter-spacing:.2px; }
+  #msg { margin:0; color:var(--dim); max-width:34ch; min-height:3em; }
+  .row { display:flex; gap:10px; flex-wrap:wrap; justify-content:center; }
+  button.pill { border:1px solid #3a3a44; background:#17171d; color:var(--fg); border-radius:999px;
+    padding:10px 16px; font-size:15px; cursor:pointer; }
+  button.pill.primary { background:var(--fg); color:var(--bg); border-color:var(--fg); font-weight:700; }
+  #devices { display:flex; flex-direction:column; gap:8px; width:min(90vw,360px); }
+  #devices button { text-align:left; }
+  .hidden { display:none !important; }
+  small { color:#6c6c76; }
+</style>
+</head>
+<body>
+<main>
+  <div class="disc" id="disc">
+    <div class="ring r1"></div><div class="ring r2"></div><div class="ring r3"></div><div class="ring r4"></div><div class="ring r5"></div>
+    <button class="big" id="bigBtn" aria-label="Play">▶</button>
+  </div>
+  <h1 id="title">Music card player</h1>
+  <p id="msg"></p>
+  <div id="devices" class="hidden"></div>
+  <div class="row" id="controls">
+    <button class="pill hidden" id="connectBtn">Connect Spotify</button>
+    <button class="pill hidden" id="restartBtn">⟲ From the start</button>
+    <button class="pill hidden" id="deviceBtn">Speaker / device</button>
+    <button class="pill hidden" id="logoutBtn">Log out</button>
+  </div>
+  <small>Scan a card to play. The answer is on the back of the card.</small>
+</main>
+<script>
+"use strict";
+// Filled in by the card generator's build step.
+const CLIENT_ID = "ec10e7f2ab7a48469a2f9f13562170ca";
+const SCOPES = "user-read-playback-state user-modify-playback-state";
+const REDIRECT_URI = location.origin + location.pathname;
+const API = "https://api.spotify.com/v1";
+const K = { token: "hp.token", device: "hp.device", pending: "hp.pending", verifier: "hp.verifier", state: "hp.state" };
+const TRACK_RE = /^[A-Za-z0-9]{22}$/;
+
+const $ = (id) => document.getElementById(id);
+const ui = { disc: $("disc"), big: $("bigBtn"), title: $("title"), msg: $("msg"), devices: $("devices"),
+  connect: $("connectBtn"), restart: $("restartBtn"), device: $("deviceBtn"), logout: $("logoutBtn") };
+
+let track = null;       // current card's track id (never shown)
+let deviceId = null;
+let isPlaying = false;
+let paused = false;     // paused mid-song (resume instead of restart)
+
+class UserError extends Error {}
+
+// ------------------------------------------------------------------ UI
+function show(title, msg) { ui.title.textContent = title; ui.msg.textContent = msg || ""; }
+function setPlaying(on) {
+  isPlaying = on;
+  ui.disc.classList.toggle("playing", on);
+  ui.big.textContent = on ? "❚❚" : "▶";
+  ui.big.setAttribute("aria-label", on ? "Pause" : "Play");
+}
+function toggle(el, on) { el.classList.toggle("hidden", !on); }
+function refreshControls() {
+  const authed = !!loadToken();
+  toggle(ui.connect, !authed);
+  toggle(ui.logout, authed);
+  toggle(ui.device, authed);
+  toggle(ui.restart, authed && !!track);
+  ui.big.disabled = !authed || !track;
+}
+
+// ------------------------------------------------------------------ auth (PKCE)
+function b64url(bytes) {
+  return btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+function randomString(n) { const a = new Uint8Array(n); crypto.getRandomValues(a); return b64url(a).slice(0, n); }
+
+async function login() {
+  if (track) localStorage.setItem(K.pending, track);
+  const verifier = randomString(96);
+  const state = randomString(24);
+  localStorage.setItem(K.verifier, verifier);
+  localStorage.setItem(K.state, state);
+  const challenge = b64url(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)));
+  const q = new URLSearchParams({ client_id: CLIENT_ID, response_type: "code", redirect_uri: REDIRECT_URI,
+    code_challenge_method: "S256", code_challenge: challenge, scope: SCOPES, state });
+  location.assign("https://accounts.spotify.com/authorize?" + q);
+}
+
+async function tokenRequest(params) {
+  const res = await fetch("https://accounts.spotify.com/api/token", {
+    method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ client_id: CLIENT_ID, ...params }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new UserError("Spotify login failed: " + (data.error_description || data.error || res.status));
+  data.expires_at = Date.now() + (data.expires_in - 60) * 1000;
+  return data;
+}
+
+function loadToken() { try { return JSON.parse(localStorage.getItem(K.token)); } catch { return null; } }
+function saveToken(t) { localStorage.setItem(K.token, JSON.stringify(t)); }
+
+async function handleRedirect() {
+  const q = new URLSearchParams(location.search);
+  if (!q.has("code") && !q.has("error")) return;
+  const pending = localStorage.getItem(K.pending);
+  localStorage.removeItem(K.pending);
+  history.replaceState(null, "", REDIRECT_URI + (pending ? "#" + pending : ""));
+  if (q.has("error")) throw new UserError("Spotify access was not granted (" + q.get("error") + ").");
+  if (q.get("state") !== localStorage.getItem(K.state)) throw new UserError("Login expired. Tap Connect Spotify again.");
+  const token = await tokenRequest({ grant_type: "authorization_code", code: q.get("code"),
+    redirect_uri: REDIRECT_URI, code_verifier: localStorage.getItem(K.verifier) });
+  localStorage.removeItem(K.verifier); localStorage.removeItem(K.state);
+  saveToken(token);
+}
+
+async function accessToken() {
+  const t = loadToken();
+  if (!t) throw new UserError("Connect Spotify first.");
+  if (Date.now() < t.expires_at) return t.access_token;
+  try {
+    const fresh = await tokenRequest({ grant_type: "refresh_token", refresh_token: t.refresh_token });
+    fresh.refresh_token = fresh.refresh_token || t.refresh_token;
+    saveToken(fresh);
+    return fresh.access_token;
+  } catch (e) {
+    localStorage.removeItem(K.token);
+    refreshControls();
+    throw new UserError("Your Spotify login expired. Tap Connect Spotify.");
+  }
+}
+
+// ------------------------------------------------------------------ Spotify API
+async function api(method, path, body) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const res = await fetch(API + path, {
+      method, headers: { Authorization: "Bearer " + await accessToken(), ...(body ? { "Content-Type": "application/json" } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    if (res.status === 429) { await new Promise(r => setTimeout(r, 1000 * Number(res.headers.get("Retry-After") || 1))); continue; }
+    if (res.status === 401) { const t = loadToken(); if (t) { t.expires_at = 0; saveToken(t); } if (attempt === 0) continue; }
+    const data = res.status === 204 ? null : await res.json().catch(() => null);
+    if (res.ok) return data;
+    const err = (data && data.error) || {};
+    const reason = err.reason || "";
+    if (res.status === 403 && reason === "PREMIUM_REQUIRED") throw new UserError("Playing songs needs Spotify Premium on this account.");
+    if (res.status === 403) throw new UserError("Spotify refused (403). Is this account added under User Management in the Spotify app dashboard? " + (err.message || ""));
+    if (res.status === 404) { const e = new UserError("That speaker/device isn't available right now."); e.noDevice = true; throw e; }
+    throw new UserError("Spotify error " + res.status + ": " + (err.message || "unknown"));
+  }
+  throw new UserError("Spotify is busy; try again in a moment.");
+}
+
+async function listDevices() {
+  const data = await api("GET", "/me/player/devices");
+  return ((data && data.devices) || []).filter(d => !d.is_restricted && d.id);
+}
+
+function pickDevice(devices) {
+  return new Promise((resolve) => {
+    ui.devices.replaceChildren();
+    for (const d of devices) {
+      const b = document.createElement("button");
+      b.className = "pill" + (d.id === deviceId ? " primary" : "");
+      b.textContent = `${d.name} (${d.type.toLowerCase()})${d.is_active ? " · active" : ""}`;
+      b.onclick = () => { toggle(ui.devices, false); resolve(d.id); };
+      ui.devices.append(b);
+    }
+    toggle(ui.devices, true);
+  });
+}
+
+async function chooseDevice(forcePicker) {
+  const devices = await listDevices();
+  if (!devices.length) {
+    throw new UserError("No Spotify device found. Open the Spotify app on this phone or the speaker/computer you want to play on, then tap ▶.");
+  }
+  const saved = localStorage.getItem(K.device);
+  let id = null;
+  if (!forcePicker) {
+    if (saved && devices.some(d => d.id === saved)) id = saved;
+    else if (devices.length === 1) id = devices[0].id;
+    else { const active = devices.find(d => d.is_active); if (active) id = active.id; }
+  }
+  if (!id) {
+    show("Where should it play?", "Pick a speaker or device. You can change it later.");
+    id = await pickDevice(devices);
+  }
+  localStorage.setItem(K.device, id);
+  deviceId = id;
+  return id;
+}
+
+// ------------------------------------------------------------------ actions
+async function play(fromStart) {
+  if (!track) return;
+  ui.big.disabled = true;
+  try {
+    const id = deviceId || await chooseDevice(false);
+    show("Starting…", "");
+    try {
+      await api("PUT", "/me/player/play?device_id=" + encodeURIComponent(id),
+        fromStart || !isPlaying ? { uris: ["spotify:track:" + track], position_ms: 0 } : undefined);
+    } catch (e) {
+      if (!e.noDevice) throw e;
+      deviceId = null; localStorage.removeItem(K.device);
+      const again = await chooseDevice(true);
+      await api("PUT", "/me/player/play?device_id=" + encodeURIComponent(again), { uris: ["spotify:track:" + track], position_ms: 0 });
+    }
+    setPlaying(true);
+    show("Now playing", "Place the card on your timeline, then flip it to check.");
+  } catch (e) {
+    setPlaying(false);
+    show("Not playing", e instanceof UserError ? e.message : "Something went wrong: " + e.message);
+  } finally {
+    ui.big.disabled = false;
+    refreshControls();
+  }
+}
+
+async function pause() {
+  try {
+    await api("PUT", "/me/player/pause" + (deviceId ? "?device_id=" + encodeURIComponent(deviceId) : ""));
+    setPlaying(false);
+    show("Paused", "Tap ▶ to keep listening, or ⟲ to start over.");
+    paused = true;
+  } catch (e) { show("Couldn't pause", e.message); }
+}
+
+async function resume() {
+  try {
+    await api("PUT", "/me/player/play" + (deviceId ? "?device_id=" + encodeURIComponent(deviceId) : ""));
+    setPlaying(true);
+    show("Now playing", "Place the card on your timeline, then flip it to check.");
+    paused = false;
+  } catch (e) { show("Couldn't resume", e.message); }
+}
+
+function readTrackFromHash() {
+  const h = decodeURIComponent(location.hash.replace(/^#/, "")).trim();
+  return TRACK_RE.test(h) ? h : null;
+}
+
+async function onCard() {
+  track = readTrackFromHash();
+  paused = false;
+  setPlaying(false);
+  refreshControls();
+  if (!loadToken()) {
+    show("Connect Spotify", "One-time setup on this phone: log in so cards can play songs on your speaker or phone.");
+    return;
+  }
+  if (!track) {
+    show("Ready", location.hash ? "That doesn't look like a card code. Try scanning again." : "Scan a card with your camera to play its song.");
+    return;
+  }
+  await play(true);
+}
+
+ui.big.onclick = () => { if (isPlaying) pause(); else if (paused) resume(); else play(true); };
+ui.restart.onclick = () => play(true);
+ui.connect.onclick = () => login();
+ui.logout.onclick = () => { localStorage.removeItem(K.token); localStorage.removeItem(K.device); deviceId = null; setPlaying(false); onCard(); };
+ui.device.onclick = async () => {
+  try { await chooseDevice(true); show("Device set", track ? "Tap ▶ to play here." : "Scan a card to play."); }
+  catch (e) { show("No device", e.message); }
+};
+window.addEventListener("hashchange", onCard);
+
+(async () => {
+  if (CLIENT_ID.startsWith("__")) { show("Not configured", "This page has not been set up yet."); ui.big.disabled = true; return; }
+  try { await handleRedirect(); }
+  catch (e) { show("Login problem", e.message); refreshControls(); return; }
+  await onCard();
+})();
+</script>
+</body>
+</html>
