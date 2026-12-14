@@ -9,13 +9,18 @@ the title. The answer is printed on the back of the card.
 1. **First time on a phone:** scan any card, tap **Connect Spotify**, and approve. You
    need Spotify Premium, and the card maker must have added your Spotify account to
    the app.
-2. **Scan a card.** The song starts on your Spotify device: the last one you chose,
-   whatever is already playing, or this phone. Pick from the list if it asks.
+2. **Scan a card**, then tap ▶. Nothing plays until you tap. The song plays on the
+   last device you chose, whatever is already playing, or this phone. Pick from the
+   list if it asks.
 3. **Phone not listed?** Tap **Open Spotify on this phone**, let Spotify open, then
-   switch back to the browser. The song starts by itself.
-4. The big button pauses and resumes the song, **⟲ From the start** replays it, and
-   **Change speaker** switches device.
-5. Guess the year, place the card on your timeline, then flip it to check.
+   switch back to the browser. This phone is selected; tap ▶ to play.
+4. The big button pauses and resumes the song, and **⟲ From the start** replays it.
+   **Change speaker** moves the song to another device without restarting it.
+5. **📷 Scan next card** scans the next card without leaving the page. Allow camera
+   access the first time.
+6. A **volume** slider appears for speakers, TVs and computers that allow it. On a
+   phone, use its volume buttons.
+7. Guess the year, place the card on your timeline, then flip it to check.
 
 Tip: play through a speaker or TV. On a phone, the lock screen shows the song title.
 
@@ -26,6 +31,9 @@ Tip: play through a speaker or TV. On a phone, the lock screen shows the song ti
 - Your Spotify login is stored only in this browser. Use **Troubleshooting → Log out of
   Spotify** to remove it.
 - Playback uses the Spotify Web API through your own Spotify login.
+- The camera is used only while the scanner is open, and images stay on your phone.
+  QR codes are decoded in the browser, using the bundled [jsQR](vendor/jsQR-LICENSE.txt)
+  library (Apache-2.0) where needed.
 
 Not affiliated with or endorsed by Spotify or any game publisher.
 

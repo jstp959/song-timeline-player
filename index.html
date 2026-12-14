@@ -33,7 +33,7 @@
   .disc.busy .r4 { animation-delay:.45s; } .disc.busy .r5 { animation-delay:.6s; }
   @keyframes spin { to { transform:rotate(360deg); } }
   @keyframes pulse { 0%,100% { opacity:.25; } 50% { opacity:1; } }
-  @media (prefers-reduced-motion: reduce) { .disc .ring { animation:none !important; } }
+  @media (prefers-reduced-motion: reduce) { .disc .ring, .disc button.big { animation:none !important; } }
 
   button.big { position:relative; z-index:1; width:44%; aspect-ratio:1; border-radius:50%; border:0; cursor:pointer;
     background:var(--fg); color:var(--bg); font-size:clamp(30px,10vw,46px); font-weight:800;
@@ -42,6 +42,8 @@
   button.big:disabled { opacity:.5; }
   .disc.busy button.big:disabled { opacity:1; }
   .disc.playing button.big { background:var(--green); }
+  .disc.ready button.big { animation:invite 1.8s ease-in-out infinite; }
+  @keyframes invite { 0%,100% { box-shadow:0 0 0 0 #f4f4f655; } 50% { box-shadow:0 0 0 14px #f4f4f600; } }
   .spinner { width:38%; aspect-ratio:1; border-radius:50%; border:5px solid #0b0b0f33; border-top-color:#0b0b0f;
     animation:spin .8s linear infinite; }
 
@@ -61,6 +63,14 @@
   details { width:min(92vw,380px); color:#6c6c76; font-size:12px; text-align:left; }
   details summary { cursor:pointer; text-align:center; }
   #log { margin:8px 0 0; padding-left:18px; font-family:ui-monospace,Menlo,monospace; }
+  #volumeRow { display:flex; align-items:center; gap:10px; width:min(80vw,320px); color:var(--dim); }
+  #volume { flex:1; accent-color:var(--fg); height:28px; }
+  #scanner { position:fixed; inset:0; z-index:10; background:#000; display:flex; flex-direction:column;
+    align-items:center; justify-content:center; gap:18px; padding:20px; }
+  #scanner .view { position:relative; width:min(88vw,420px); aspect-ratio:1; border-radius:18px; overflow:hidden; background:#111; }
+  #scanner video { width:100%; height:100%; object-fit:cover; }
+  #scanner .frame { position:absolute; inset:14%; border:3px solid #ffffffcc; border-radius:14px; box-shadow:0 0 0 999px #0006; }
+  #scanMsg { margin:0; color:var(--fg); max-width:34ch; min-height:2.8em; }
   .hidden { display:none !important; }
   small { color:#6c6c76; }
 </style>
@@ -73,21 +83,28 @@
   </div>
   <h1 id="title">Music card player</h1>
   <p id="msg" role="status" aria-live="polite"></p>
-  <div id="devicechip" class="hidden">Plays on <b id="devicename"></b></div>
+  <button id="devicechip" class="hidden" type="button" style="background:none;border:0;cursor:pointer;font:inherit">Plays on <b id="devicename"></b> ▾</button>
+  <div id="volumeRow" class="hidden"><span aria-hidden="true">🔈</span><input type="range" id="volume" min="0" max="100" step="1" aria-label="Volume"><span aria-hidden="true">🔊</span></div>
   <div id="devices" class="hidden"></div>
   <div class="row">
     <button class="pill primary hidden" id="connectBtn">Connect Spotify</button>
     <button class="pill primary hidden" id="wakeBtn">Open Spotify on this phone</button>
+    <button class="pill primary hidden" id="scanBtn">📷 Scan next card</button>
     <button class="pill hidden" id="restartBtn">⟲ From the start</button>
     <button class="pill hidden" id="deviceBtn">Change speaker</button>
   </div>
-  <small>Scan a card to play. The answer is on the back of the card.</small>
+  <small>Use 📷 Scan next card (or your camera app) for each card. The answer is on the back of the card.</small>
   <details>
     <summary>Troubleshooting</summary>
     <ol id="log"></ol>
     <div class="row" style="margin-top:8px"><button class="pill" id="logoutBtn">Log out of Spotify</button></div>
   </details>
 </main>
+<div id="scanner" class="hidden" role="dialog" aria-label="Scan a card">
+  <div class="view"><video id="video" playsinline muted></video><div class="frame"></div></div>
+  <p id="scanMsg"></p>
+  <button class="pill" id="scanClose">Close</button>
+</div>
 <script>
 "use strict";
 // Filled in by the card generator's build step.
@@ -102,13 +119,17 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 const $ = (id) => document.getElementById(id);
 const ui = { disc: $("disc"), big: $("bigBtn"), title: $("title"), msg: $("msg"), chip: $("devicechip"),
   chipName: $("devicename"), devices: $("devices"), connect: $("connectBtn"), wake: $("wakeBtn"),
-  restart: $("restartBtn"), device: $("deviceBtn"), logout: $("logoutBtn"), log: $("log") };
+  restart: $("restartBtn"), device: $("deviceBtn"), logout: $("logoutBtn"), log: $("log"),
+  scan: $("scanBtn"), scanner: $("scanner"), video: $("video"), scanMsg: $("scanMsg"), scanClose: $("scanClose"),
+  volumeRow: $("volumeRow"), volume: $("volume") };
 
 // State. The track id is never displayed and track details are never requested.
 let track = null;
-let device = null;          // {id, name, type}
-let mode = "idle";          // idle | busy | playing | paused
-let busyRun = 0;            // increments to cancel stale flows
+let device = null;          // {id, name, type}: where songs play
+let devices = [];           // last device list from Spotify
+let mode = "idle";          // idle | ready | busy | playing | paused
+let started = false;        // this card's song has been sent to Spotify
+let run = 0;                // increments to cancel stale async flows
 let wakePending = false;
 
 class UserError extends Error {}
@@ -128,28 +149,157 @@ function say(title, msg, isError) {
 function toggle(el, on) { el.classList.toggle("hidden", !on); }
 function setMode(m) {
   mode = m;
-  ui.disc.className = "disc " + ({ idle: "idle", busy: "busy", playing: "playing", paused: "idle" })[m];
-  ui.big.disabled = m === "busy";
+  ui.disc.className = "disc " + ({ idle: "idle", ready: "ready", busy: "busy", playing: "playing", paused: "idle" })[m];
+  ui.big.disabled = m === "busy" || (m === "idle" && !track);
   ui.big.replaceChildren();
-  if (m === "busy") { const s = document.createElement("div"); s.className = "spinner"; ui.big.append(s); }
+  if (m === "busy") { const sp = document.createElement("div"); sp.className = "spinner"; ui.big.append(sp); }
   else ui.big.textContent = m === "playing" ? "❚❚" : "▶";
   ui.big.setAttribute("aria-label", m === "playing" ? "Pause" : "Play");
   refreshControls();
 }
 function refreshControls() {
   const authed = !!loadToken();
+  const picking = !ui.devices.classList.contains("hidden");
   toggle(ui.connect, !authed);
-  toggle(ui.restart, authed && !!track && (mode === "playing" || mode === "paused"));
-  toggle(ui.device, authed);
-  toggle(ui.chip, authed && !!device);
+  toggle(ui.restart, authed && started && !picking && (mode === "playing" || mode === "paused"));
+  toggle(ui.device, authed && !picking);
+  toggle(ui.chip, authed && !!device && !picking);
+  toggle(ui.scan, authed && !picking);
   if (device) ui.chipName.textContent = device.name;
   if (!authed) ui.big.disabled = true;
+  updateVolumeUI(authed && !picking);
 }
-function hidePicker() { toggle(ui.devices, false); toggle(ui.wake, false); }
+
+// ------------------------------------------------------------------ volume
+let volumeTimer = null;
+let volumeBusy = false;
+function currentDeviceInfo() { return device && devices.find(d => d.id === device.id); }
+function updateVolumeUI(allowed) {
+  const d = currentDeviceInfo();
+  const ok = allowed && d && d.supports_volume !== false && typeof d.volume_percent === "number";
+  toggle(ui.volumeRow, !!ok);
+  if (ok && !volumeBusy && document.activeElement !== ui.volume) ui.volume.value = d.volume_percent;
+}
+async function setVolume(value) {
+  const d = currentDeviceInfo();
+  if (!d) return;
+  volumeBusy = true;
+  try {
+    await api("PUT", "/me/player/volume?volume_percent=" + value + "&device_id=" + encodeURIComponent(d.id));
+    d.volume_percent = Number(value);
+  } catch (e) {
+    if (e.status === 403) { d.supports_volume = false; refreshControls(); }
+    say(ui.title.textContent, e.message, true);
+  } finally { volumeBusy = false; }
+}
+ui.volume.addEventListener("input", () => {
+  clearTimeout(volumeTimer);
+  volumeTimer = setTimeout(() => setVolume(ui.volume.value), 250);
+});
+
+// ------------------------------------------------------------------ in-page card scanner
+// Uses the browser's built-in QR detector where available (Chrome on Android/desktop),
+// otherwise the bundled jsQR decoder (iPhone Safari and Chrome).
+let detector = null;
+let stream = null;
+let scanTimer = null;
+const scanCanvas = document.createElement("canvas");
+const scanCtx = scanCanvas.getContext("2d", { willReadFrequently: true });
+
+function loadScript(src) {
+  return new Promise((resolve, reject) => {
+    const el = document.createElement("script");
+    el.src = src; el.onload = resolve; el.onerror = () => reject(new Error("couldn't load " + src));
+    document.head.append(el);
+  });
+}
+async function prepareDecoder() {
+  if (detector || window.jsQR) return;
+  if ("BarcodeDetector" in window) {
+    try {
+      const formats = await BarcodeDetector.getSupportedFormats();
+      if (formats.includes("qr_code")) { detector = new BarcodeDetector({ formats: ["qr_code"] }); log("scanner: built-in"); return; }
+    } catch { /* fall back to jsQR */ }
+  }
+  await loadScript("vendor/jsQR.js");
+  log("scanner: jsQR");
+}
+// Accepts this player's links, plain Spotify track links, and spotify:track: URIs.
+function cardFromText(text) {
+  const t = (text || "").trim();
+  const m = t.match(/#([A-Za-z0-9]{22})$/)
+    || t.match(/open\.spotify\.com\/(?:intl-[a-z-]+\/)?track\/([A-Za-z0-9]{22})/)
+    || t.match(/^spotify:track:([A-Za-z0-9]{22})$/);
+  return m ? m[1] : null;
+}
+async function openScanner() {
+  toggle(ui.scanner, true);
+  ui.scanMsg.textContent = "Starting camera…";
+  try {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new UserError("This browser can't use the camera here. Use the phone's camera app instead.");
+    await prepareDecoder();
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" } }, audio: false });
+    ui.video.srcObject = stream;
+    await ui.video.play();
+    ui.scanMsg.textContent = "Point the camera at a card's QR code.";
+    scanLoop();
+  } catch (e) {
+    log("scanner error: " + (e.name || "") + " " + e.message);
+    ui.scanMsg.textContent = e.name === "NotAllowedError"
+      ? "Camera access is blocked. Allow the camera for this site in your browser settings, or use the phone's camera app."
+      : (e instanceof UserError ? e.message : "Couldn't start the camera: " + e.message);
+  }
+}
+function closeScanner() {
+  clearTimeout(scanTimer);
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = null;
+  ui.video.srcObject = null;
+  toggle(ui.scanner, false);
+}
+async function decodeFrame() {
+  const v = ui.video;
+  if (v.readyState < 2 || !v.videoWidth) return null;
+  if (detector) {
+    const codes = await detector.detect(v);
+    return codes.length ? codes[0].rawValue : null;
+  }
+  const scale = Math.min(1, 640 / Math.max(v.videoWidth, v.videoHeight));
+  const w = Math.round(v.videoWidth * scale), h = Math.round(v.videoHeight * scale);
+  scanCanvas.width = w; scanCanvas.height = h;
+  scanCtx.drawImage(v, 0, 0, w, h);
+  const img = scanCtx.getImageData(0, 0, w, h);
+  const found = window.jsQR(img.data, w, h, { inversionAttempts: "attemptBoth" });
+  return found ? found.data : null;
+}
+async function scanLoop() {
+  if (!stream) return;
+  try {
+    const text = await decodeFrame();
+    if (text) {
+      const id = cardFromText(text);
+      if (id) {
+        if (navigator.vibrate) navigator.vibrate(60);
+        log("scanned a card");
+        closeScanner();
+        if (id === readTrackFromHash()) onCard(); else location.hash = id;
+        return;
+      }
+      ui.scanMsg.textContent = "That QR code isn't a song card.";
+    }
+  } catch (e) { log("scan frame error: " + e.message); }
+  scanTimer = setTimeout(scanLoop, 150);
+}
 function showError(title, e) {
-  setMode("idle");
+  setMode(track ? "ready" : "idle");
   say(title, e instanceof UserError ? e.message : "Something went wrong: " + e.message, true);
   log("error: " + e.message);
+}
+function readyMessage() {
+  if (!track) return say("Ready", "Scan a card with your camera to play its song.");
+  if (device) say("Card ready", "Tap ▶ to play on " + device.name + ".");
+  else if (devices.length) say("Card ready", "Tap ▶ and choose where it should play.");
+  else say("Card ready", "Open Spotify on this phone or on a speaker, then tap ▶.");
 }
 
 // ------------------------------------------------------------------ auth (PKCE)
@@ -228,9 +378,11 @@ async function api(method, path, body) {
     if (res.status === 429) { await sleep(1000 * Number(res.headers.get("Retry-After") || 1)); continue; }
     if (res.status === 401 && attempt === 0) { const t = loadToken(); if (t) { t.expires_at = 0; saveToken(t); } continue; }
     if (res.ok) return data;
-    if (res.status === 403 && err.reason === "PREMIUM_REQUIRED") throw new UserError("Playing songs needs Spotify Premium on this account.");
-    if (res.status === 403) throw new UserError("Spotify refused (403): " + (err.message || "") + ". Is this Spotify account added under User Management in the Spotify developer dashboard?");
-    const e = new UserError("Spotify error " + res.status + ": " + (err.message || "unknown"));
+    let message = "Spotify error " + res.status + ": " + (err.message || "unknown");
+    if (res.status === 403 && err.reason === "PREMIUM_REQUIRED") message = "Playing songs needs Spotify Premium on this account.";
+    else if (res.status === 403 && /VOLUME/.test(err.reason || "")) message = "This device's volume can only be changed on the device itself.";
+    else if (res.status === 403) message = "Spotify refused (403): " + (err.message || "") + ". Is this Spotify account added under User Management in the Spotify developer dashboard?";
+    const e = new UserError(message);
     e.status = res.status; e.reason = err.reason;
     throw e;
   }
@@ -239,87 +391,116 @@ async function api(method, path, body) {
 
 async function listDevices() {
   const data = await api("GET", "/me/player/devices");
-  return ((data && data.devices) || []).filter(d => d.id && !d.is_restricted);
+  devices = ((data && data.devices) || []).filter(d => d.id && !d.is_restricted);
+  refreshControls();
+  return devices;
 }
 
 // Prefer: the saved choice, then whatever is already playing, then a phone, then the only device.
-function defaultDevice(devices) {
+function defaultDevice(list) {
   const saved = localStorage.getItem(K.device);
-  return devices.find(d => d.id === saved)
-    || devices.find(d => d.is_active)
-    || (devices.filter(d => d.type === "Smartphone").length === 1 && devices.find(d => d.type === "Smartphone"))
-    || (devices.length === 1 && devices[0])
+  const phones = list.filter(d => d.type === "Smartphone");
+  return list.find(d => d.id === saved)
+    || list.find(d => d.is_active)
+    || (phones.length === 1 && phones[0])
+    || (list.length === 1 && list[0])
     || null;
 }
-
-function rememberDevice(d) {
-  device = { id: d.id, name: d.name, type: d.type };
-  localStorage.setItem(K.device, d.id);
+function setDevice(d) {
+  device = d ? { id: d.id, name: d.name, type: d.type } : null;
+  if (d) localStorage.setItem(K.device, d.id);
   refreshControls();
 }
 
-// Show the device list. Resolves with the chosen device, or null if the user chose to wake Spotify / refresh.
-function pickDevice(devices) {
-  return new Promise((resolve) => {
-    ui.devices.replaceChildren();
-    const sorted = [...devices].sort((a, b) => (b.type === "Smartphone") - (a.type === "Smartphone"));
-    for (const d of sorted) {
-      const b = document.createElement("button");
-      b.className = "pill" + (device && d.id === device.id ? " primary" : "");
-      const icon = d.type === "Smartphone" ? "📱" : d.type === "Computer" ? "💻" : "🔈";
-      b.textContent = `${icon}  ${d.name}${d.is_active ? "  · active" : ""}`;
-      b.onclick = () => { hidePicker(); resolve(d); };
-      ui.devices.append(b);
-    }
-    const refresh = document.createElement("button");
-    refresh.className = "pill";
-    refresh.textContent = "↻  Refresh list";
-    refresh.onclick = () => { hidePicker(); resolve(null); };
-    ui.devices.append(refresh);
-    if (!devices.some(d => d.type === "Smartphone")) {
-      const hint = document.createElement("p");
-      hint.className = "hint";
-      hint.textContent = "Don't see this phone? Tap “Open Spotify on this phone”, then come back to this tab.";
-      ui.devices.append(hint);
-    }
-    toggle(ui.devices, true);
-    toggle(ui.wake, true);
-  });
+// Looks up devices and picks a sensible default. Never plays anything.
+async function prepareDevice() {
+  const list = await listDevices();
+  if (!device || !list.some(d => d.id === device.id)) setDevice(defaultDevice(list));
+  toggle(ui.wake, !device && !list.some(d => d.type === "Smartphone"));
 }
 
-// ------------------------------------------------------------------ flows
-async function resolveDevice(run, forcePicker) {
-  for (let i = 0; i < 20; i++) {
-    say("Finding your speaker…", "Checking which Spotify devices are available.");
-    const devices = await listDevices();
-    if (run !== busyRun) return null;
-    if (!forcePicker) {
-      const d = defaultDevice(devices);
-      if (d) { rememberDevice(d); return d; }
-    }
-    if (!devices.length) {
-      setMode("idle");
-      say("Open Spotify first",
-        "Spotify isn't open on any device. Tap “Open Spotify on this phone” (or open it on a speaker or computer), then come back here. The song starts by itself.");
-      toggle(ui.wake, true);
-      toggle(ui.devices, false);
-      return null; // resumes when the page becomes visible again
-    }
-    setMode("idle");
-    say("Where should it play?", "Pick a speaker. This phone is shown as 📱.");
-    const chosen = await pickDevice(devices);
-    if (run !== busyRun) return null;
-    if (chosen) { rememberDevice(chosen); return chosen; }
-    forcePicker = false;
-    setMode("busy");
+// ------------------------------------------------------------------ device picker
+// purpose "play": a song starts after choosing (the user tapped ▶).
+// purpose "switch": move the current song (or just remember the choice).
+let pickerPurpose = null;
+
+function renderPicker() {
+  ui.devices.replaceChildren();
+  const sorted = [...devices].sort((a, b) => (b.type === "Smartphone") - (a.type === "Smartphone"));
+  for (const d of sorted) {
+    const b = document.createElement("button");
+    b.className = "pill" + (device && d.id === device.id ? " primary" : "");
+    const icon = d.type === "Smartphone" ? "📱" : d.type === "Computer" ? "💻" : "🔈";
+    b.textContent = `${icon}  ${d.name}${d.is_active ? "  · active" : ""}`;
+    b.onclick = () => choose(d);
+    ui.devices.append(b);
   }
-  return null;
+  if (!devices.length) {
+    const p = document.createElement("p");
+    p.className = "hint";
+    p.textContent = "No Spotify devices found. Open Spotify on this phone, a speaker or a computer, then tap Refresh.";
+    ui.devices.append(p);
+  }
+  const actions = document.createElement("div");
+  actions.className = "row";
+  const refresh = document.createElement("button");
+  refresh.className = "pill"; refresh.textContent = "↻ Refresh"; refresh.onclick = refreshPicker;
+  const cancel = document.createElement("button");
+  cancel.className = "pill"; cancel.textContent = "Cancel"; cancel.onclick = closePicker;
+  actions.append(refresh, cancel);
+  ui.devices.append(actions);
+  if (!devices.some(d => d.type === "Smartphone")) {
+    const hint = document.createElement("p");
+    hint.className = "hint";
+    hint.textContent = "Don't see this phone? Tap “Open Spotify on this phone”, then come back to this tab.";
+    ui.devices.append(hint);
+  }
+  toggle(ui.wake, !devices.some(d => d.type === "Smartphone"));
 }
 
-async function confirmPlaying(run, d) {
+async function openPicker(purpose) {
+  pickerPurpose = purpose;
+  toggle(ui.devices, true);
+  refreshControls();
+  say("Where should it play?", "Pick a speaker. This phone is shown as 📱.");
+  await refreshPicker();
+}
+async function refreshPicker() {
+  const myRun = run;
+  try {
+    await listDevices();
+    if (myRun !== run || ui.devices.classList.contains("hidden")) return;
+    renderPicker();
+  } catch (e) { showError("Couldn't list speakers", e); }
+}
+function closePicker() {
+  toggle(ui.devices, false);
+  pickerPurpose = null;
+  refreshControls();
+  if (mode === "playing") say("Now playing", "Place the card on your timeline, then flip it to check.");
+  else if (mode === "paused") say("Paused", "Tap ▶ to keep listening, or ⟲ to start over.");
+  else readyMessage();
+}
+async function choose(d) {
+  const purpose = pickerPurpose;
+  toggle(ui.devices, false);
+  pickerPurpose = null;
+  const previous = device;
+  setDevice(d);
+  if (started && (mode === "playing" || mode === "paused") && (!previous || previous.id !== d.id)) {
+    await moveTo(d, mode === "playing");
+  } else if (purpose === "play") {
+    await playCard();
+  } else {
+    closePicker();
+  }
+}
+
+// ------------------------------------------------------------------ playback
+async function confirmPlaying(myRun, d) {
   for (let i = 0; i < 6; i++) {
     await sleep(i === 0 ? 500 : 800);
-    if (run !== busyRun) return false;
+    if (myRun !== run) return false;
     const state = await api("GET", "/me/player");
     // Only is_playing and device are read; the track itself is ignored so nothing is revealed.
     if (state && state.is_playing && state.device && state.device.id === d.id) return true;
@@ -327,15 +508,32 @@ async function confirmPlaying(run, d) {
   return false;
 }
 
-async function startTrack(forcePicker) {
+async function afterStart(myRun, d) {
+  say("Starting…", "Waiting for " + d.name + " to start playing.");
+  if (await confirmPlaying(myRun, d)) {
+    setMode("playing");
+    say("Now playing", "Place the card on your timeline, then flip it to check.");
+  } else if (myRun === run) {
+    setMode("ready");
+    say("Not playing yet",
+      `Spotify accepted the song but ${d.name} hasn't started. Open Spotify on ${d.name}, then tap ▶ to try again.`, true);
+    toggle(ui.wake, d.type === "Smartphone");
+  }
+}
+
+// Start this card's song from the beginning on the chosen device (explicit user action only).
+async function playCard() {
   if (!track) return;
-  const run = ++busyRun;
-  hidePicker();
+  const myRun = ++run;
   setMode("busy");
   try {
-    const d = await resolveDevice(run, forcePicker);
-    if (!d || run !== busyRun) return;
-    setMode("busy");
+    if (!device) {
+      say("Finding speakers…", "");
+      await prepareDevice();
+      if (myRun !== run) return;
+      if (!device) { setMode("ready"); return openPicker("play"); }
+    }
+    const d = device;
     say("Starting…", "Sending the song to " + d.name + ".");
     const body = { uris: ["spotify:track:" + track], position_ms: 0 };
     try {
@@ -348,35 +546,42 @@ async function startTrack(forcePicker) {
       await sleep(800);
       await api("PUT", "/me/player/play?device_id=" + encodeURIComponent(d.id), body);
     }
-    say("Starting…", "Waiting for " + d.name + " to start playing.");
-    if (await confirmPlaying(run, d)) {
-      setMode("playing");
-      say("Now playing", "Place the card on your timeline, then flip it to check.");
-    } else if (run === busyRun) {
-      setMode("idle");
-      say("Not playing yet",
-        `Spotify accepted the song but ${d.name} hasn't started. Open Spotify on ${d.name}, then tap ▶ to try again.`, true);
-      toggle(ui.wake, d.type === "Smartphone");
-    }
+    started = true;
+    await afterStart(myRun, d);
   } catch (e) {
-    if (run !== busyRun) return;
-    if (e.status === 404) { localStorage.removeItem(K.device); device = null; }
+    if (myRun !== run) return;
+    if (e.status === 404) { setDevice(null); localStorage.removeItem(K.device); }
     showError("Not playing", e);
   }
 }
 
+// Move the current song to another device without restarting it.
+async function moveTo(d, keepPlaying) {
+  const myRun = ++run;
+  setMode("busy");
+  say("Moving to " + d.name + "…", "The song continues where it was.");
+  try {
+    await api("PUT", "/me/player", { device_ids: [d.id], play: keepPlaying });
+    if (keepPlaying) return await afterStart(myRun, d);
+    setMode("paused");
+    say("Paused", "Moved to " + d.name + ". Tap ▶ to keep listening.");
+  } catch (e) {
+    if (myRun === run) showError("Couldn't switch speaker", e);
+  }
+}
+
 async function pauseOrResume() {
-  const run = ++busyRun;
+  const myRun = ++run;
   const wasPlaying = mode === "playing";
   setMode("busy");
   try {
     const q = device ? "?device_id=" + encodeURIComponent(device.id) : "";
     await api("PUT", (wasPlaying ? "/me/player/pause" : "/me/player/play") + q);
-    if (run !== busyRun) return;
+    if (myRun !== run) return;
     setMode(wasPlaying ? "paused" : "playing");
     say(wasPlaying ? "Paused" : "Now playing", wasPlaying ? "Tap ▶ to keep listening, or ⟲ to start over." : "Place the card on your timeline, then flip it to check.");
   } catch (e) {
-    if (run === busyRun) showError(wasPlaying ? "Couldn't pause" : "Couldn't resume", e);
+    if (myRun === run) showError(wasPlaying ? "Couldn't pause" : "Couldn't resume", e);
   }
 }
 
@@ -385,49 +590,88 @@ function readTrackFromHash() {
   return TRACK_RE.test(h) ? h : null;
 }
 
+// A card was scanned (page load or new link). Get ready, but never start playing by itself.
 async function onCard() {
+  const previousMode = mode;
   track = readTrackFromHash();
-  busyRun++;
-  hidePicker();
-  setMode("idle");
+  started = false;
+  run++;
+  toggle(ui.devices, false);
+  setMode(track ? "ready" : "idle");
   if (!loadToken()) {
     say("Connect Spotify", "One-time setup on this phone: log in so cards can play songs.");
     return;
   }
-  if (!track) {
-    say("Ready", location.hash ? "That doesn't look like a card code. Try scanning again." : "Scan a card with your camera to play its song.");
-    return;
-  }
-  await startTrack(false);
+  if (!track && location.hash) { say("Ready", "That doesn't look like a card code. Try scanning again."); return; }
+  if (previousMode === "playing" && track) say("New card ready", "The last song is still playing. Tap ▶ to play this card.");
+  else readyMessage();
+  try {
+    await prepareDevice();
+    if (mode === "ready" || mode === "idle") {
+      if (previousMode === "playing" && track) say("New card ready", "The last song is still playing. Tap ▶ to play this card.");
+      else readyMessage();
+    }
+  } catch (e) { showError("Couldn't reach Spotify", e); }
+}
+
+// Back from opening the Spotify app: select this phone if it now shows up. Never auto-plays.
+async function afterWake() {
+  const myRun = ++run;
+  const wasMode = mode === "busy" ? "ready" : mode;
+  setMode("busy");
+  say("Looking for this phone…", "");
+  try {
+    let phone = null;
+    for (let i = 0; i < 8 && !phone; i++) {
+      if (i) await sleep(1000);
+      const list = await listDevices();
+      if (myRun !== run) return;
+      phone = list.find(d => d.type === "Smartphone" && d.is_active) || list.find(d => d.type === "Smartphone");
+    }
+    if (!phone) {
+      setMode(wasMode);
+      return say("Phone not found yet", "Spotify didn't list this phone. Open Spotify again, play anything for a second, come back, and tap Change speaker.", true);
+    }
+    toggle(ui.wake, false);
+    if (started && (wasMode === "playing" || wasMode === "paused") && (!device || device.id !== phone.id)) {
+      setDevice(phone);
+      setMode(wasMode);
+      return say("This phone is ready", "Tap Change speaker → " + phone.name + " to move the song here.");
+    }
+    setDevice(phone);
+    setMode(wasMode);
+    if (wasMode === "playing" || wasMode === "paused") return;
+    readyMessage();
+  } catch (e) { if (myRun === run) showError("Couldn't reach Spotify", e); }
 }
 
 // ------------------------------------------------------------------ events
 ui.big.onclick = () => {
   if (mode === "playing" || mode === "paused") pauseOrResume();
-  else startTrack(false);
+  else playCard();
 };
-ui.restart.onclick = () => startTrack(false);
+ui.restart.onclick = () => playCard();
 ui.connect.onclick = () => login();
-ui.device.onclick = () => (track ? startTrack(true) : (async () => {
-  const run = ++busyRun; setMode("busy");
-  try { const d = await resolveDevice(run, true); if (d) { setMode("idle"); say("Speaker set", "Scan a card to play on " + d.name + "."); } }
-  catch (e) { showError("No speaker", e); }
-})());
+ui.device.onclick = () => openPicker("switch");
+ui.scan.onclick = () => openScanner();
+ui.scanClose.onclick = () => closeScanner();
+ui.chip.onclick = () => openPicker("switch");
 ui.wake.onclick = () => {
   wakePending = true;
   log("opening Spotify app");
-  say("Come back after Spotify opens", "When Spotify is open, return to this tab. The song starts by itself.");
+  say("Come back after Spotify opens", "When Spotify is open, return to this tab.");
   location.href = "spotify:";
 };
 ui.logout.onclick = () => {
   localStorage.removeItem(K.token); localStorage.removeItem(K.device);
-  device = null; log("logged out"); onCard();
+  setDevice(null); log("logged out"); onCard();
 };
 document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden" && stream) closeScanner();
   if (document.visibilityState !== "visible" || !wakePending) return;
   wakePending = false;
   log("back from Spotify");
-  if (track) setTimeout(() => startTrack(false), 600);
+  setTimeout(afterWake, 500);
 });
 window.addEventListener("hashchange", onCard);
 
