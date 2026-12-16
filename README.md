@@ -21,7 +21,10 @@ the title. The answer is printed on the back of the card.
    access the first time.
 6. A **volume** slider appears for speakers, TVs and computers that allow it. On a
    phone, use its volume buttons.
-7. Guess the year, place the card on your timeline, then flip it to check.
+7. **30 sec / Full song** chooses how much of each song plays. With 30 sec, the song
+   pauses after 30 seconds of listening. Then tap ▶ to hear the rest, or ⟲ to hear the
+   clip again. The page remembers your choice.
+8. Guess the year, place the card on your timeline, then flip it to check.
 
 Tip: play through a speaker, TV or computer. It's more reliable than a phone, and a phone's lock screen shows the song title.
 

@@ -64,6 +64,11 @@
   details summary { cursor:pointer; text-align:center; }
   #log { margin:8px 0 0; padding-left:18px; font-family:ui-monospace,Menlo,monospace; }
   #volumeRow { display:flex; align-items:center; gap:10px; width:min(80vw,320px); color:var(--dim); }
+  .seg { display:inline-flex; padding:3px; border:1px solid #3a3a44; border-radius:999px; background:#17171d; }
+  .seg button { border:0; background:none; color:var(--dim); font:inherit; font-size:14px; padding:8px 16px;
+    border-radius:999px; cursor:pointer; touch-action:manipulation; }
+  .seg button[aria-checked="true"] { background:var(--fg); color:var(--bg); font-weight:700; }
+  #clipLeft { color:var(--dim); font-size:14px; font-variant-numeric:tabular-nums; margin:-10px 0 0; }
   #volume { flex:1; accent-color:var(--fg); height:28px; }
   #scanner { position:fixed; inset:0; z-index:10; background:#000; display:flex; flex-direction:column;
     align-items:center; justify-content:center; gap:18px; padding:20px; }
@@ -84,6 +89,11 @@
   <h1 id="title">Music card player</h1>
   <p id="msg" role="status" aria-live="polite"></p>
   <button id="devicechip" class="hidden" type="button" style="background:none;border:0;cursor:pointer;font:inherit">Plays on <b id="devicename"></b> ▾</button>
+  <p id="clipLeft" class="hidden" aria-live="off"></p>
+  <div id="lengthRow" class="seg hidden" role="radiogroup" aria-label="How much of each song to play">
+    <button type="button" role="radio" data-length="30">30 sec</button>
+    <button type="button" role="radio" data-length="full">Full song</button>
+  </div>
   <div id="volumeRow" class="hidden"><span aria-hidden="true">🔈</span><input type="range" id="volume" min="0" max="100" step="1" aria-label="Volume"><span aria-hidden="true">🔊</span></div>
   <div id="devices" class="hidden"></div>
   <div class="row">
@@ -112,7 +122,9 @@ const CLIENT_ID = "ec10e7f2ab7a48469a2f9f13562170ca";
 const SCOPES = "user-read-playback-state user-modify-playback-state";
 const REDIRECT_URI = location.origin + location.pathname;
 const API = "https://api.spotify.com/v1";
-const K = { token: "hp.token", device: "hp.device", pending: "hp.pending", verifier: "hp.verifier", state: "hp.state" };
+const K = { token: "hp.token", device: "hp.device", pending: "hp.pending", verifier: "hp.verifier", state: "hp.state",
+  length: "hp.length" };
+const CLIP_MS = window.__clipMs || 30000;   // __clipMs only exists in the browser tests
 const TRACK_RE = /^[A-Za-z0-9]{22}$/;
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
@@ -121,7 +133,7 @@ const ui = { disc: $("disc"), big: $("bigBtn"), title: $("title"), msg: $("msg")
   chipName: $("devicename"), devices: $("devices"), connect: $("connectBtn"), wake: $("wakeBtn"),
   restart: $("restartBtn"), device: $("deviceBtn"), logout: $("logoutBtn"), log: $("log"),
   scan: $("scanBtn"), scanner: $("scanner"), video: $("video"), scanMsg: $("scanMsg"), scanClose: $("scanClose"),
-  volumeRow: $("volumeRow"), volume: $("volume") };
+  volumeRow: $("volumeRow"), volume: $("volume"), lengthRow: $("lengthRow"), clipLeft: $("clipLeft") };
 
 // State. The track id is never displayed and track details are never requested.
 let track = null;
@@ -156,6 +168,7 @@ function setMode(m) {
   else ui.big.textContent = m === "playing" ? "❚❚" : "▶";
   ui.big.setAttribute("aria-label", m === "playing" ? "Pause" : "Play");
   refreshControls();
+  clipSync();
 }
 function refreshControls() {
   const authed = !!loadToken();
@@ -165,6 +178,7 @@ function refreshControls() {
   toggle(ui.device, authed && !picking);
   toggle(ui.chip, authed && !!device && !picking);
   toggle(ui.scan, authed && !picking);
+  toggle(ui.lengthRow, authed && !picking);
   if (device) ui.chipName.textContent = device.name;
   if (!authed) ui.big.disabled = true;
   updateVolumeUI(authed && !picking);
@@ -196,6 +210,66 @@ ui.volume.addEventListener("input", () => {
   clearTimeout(volumeTimer);
   volumeTimer = setTimeout(() => setVolume(ui.volume.value), 250);
 });
+
+// ------------------------------------------------------------------ 30-second clips
+// In clip mode, each card's song pauses after 30 seconds of listening (pauses don't count).
+// After that, ▶ plays the rest of the song and ⟲ plays the clip again.
+let clipUsed = 0;           // ms of this card's song heard so far, before clipSince
+let clipSince = null;       // when the current stretch of playing began
+let clipDone = false;       // the clip ended for this card: don't stop it again
+let clipTimer = null, clipTicker = null;
+function clipMode() { return localStorage.getItem(K.length) === "30"; }
+function clipActive() { return mode === "playing" && started && clipMode() && !clipDone; }
+function clipReset(heardMs) { clipUsed = heardMs || 0; clipSince = null; clipDone = false; }
+function showClipLeft() {
+  const on = clipActive() && clipSince !== null;
+  toggle(ui.clipLeft, on);
+  if (on) {
+    const left = Math.max(0, Math.ceil((CLIP_MS - clipUsed - (Date.now() - clipSince)) / 1000));
+    ui.clipLeft.textContent = left + "s left";
+  }
+}
+// Called whenever the mode or the setting changes: bank the time heard, then restart the clock if playing.
+function clipSync() {
+  if (clipSince !== null) { clipUsed += Date.now() - clipSince; clipSince = null; }
+  clearTimeout(clipTimer); clearInterval(clipTicker); clipTimer = clipTicker = null;
+  if (clipActive()) {
+    clipSince = Date.now();
+    clipTimer = setTimeout(endClip, Math.max(0, CLIP_MS - clipUsed));
+    clipTicker = setInterval(showClipLeft, 250);
+  }
+  showClipLeft();
+}
+async function endClip() {
+  if (!clipActive()) return;
+  clipDone = true;
+  const myRun = ++run;
+  setMode("busy");
+  try {
+    const q = device ? "?device_id=" + encodeURIComponent(device.id) : "";
+    await api("PUT", "/me/player/pause" + q);
+    if (myRun !== run) return;
+    setMode("paused");
+    say("Time's up!", "Make your guess. Tap ▶ to hear the rest, or ⟲ to play the clip again.");
+  } catch (e) {
+    if (myRun === run) showError("Couldn't stop the clip", e);
+  }
+}
+function showLength() {
+  const value = clipMode() ? "30" : "full";
+  for (const b of ui.lengthRow.querySelectorAll("button")) b.setAttribute("aria-checked", String(b.dataset.length === value));
+}
+ui.lengthRow.addEventListener("click", (ev) => {
+  const b = ev.target.closest("button[data-length]");
+  if (!b) return;
+  localStorage.setItem(K.length, b.dataset.length);
+  log("song length: " + (b.dataset.length === "30" ? "30 sec" : "full song"));
+  showLength();
+  clipSync();
+});
+// Timers stall while the screen is off or the tab is hidden; catch up on return.
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") clipSync(); });
+showLength();
 
 // ------------------------------------------------------------------ in-page card scanner
 // Uses the browser's built-in QR detector where available (Chrome on Android/desktop),
@@ -505,15 +579,18 @@ async function confirmPlaying(myRun, d) {
     if (myRun !== run) return false;
     let state = null;
     try { state = await api("GET", "/me/player"); } catch (e) { continue; }
-    // Only is_playing and device are read; the track itself is ignored so nothing is revealed.
-    if (state && state.is_playing && state.device && state.device.id === d.id) return true;
+    // Only is_playing, device and progress_ms are read; the track itself is ignored so nothing is revealed.
+    if (state && state.is_playing && state.device && state.device.id === d.id) return state;
   }
-  return false;
+  return null;
 }
 
 async function afterStart(myRun, d) {
   say("Starting…", "Waiting for " + d.name + " to start playing.");
-  if (await confirmPlaying(myRun, d)) {
+  const state = await confirmPlaying(myRun, d);
+  if (state) {
+    // Use Spotify's position for the clip clock (it's how far into the song we are, nothing more).
+    if (typeof state.progress_ms === "number") clipUsed = state.progress_ms;
     setMode("playing");
     say("Now playing", "");
     if (d.type === "Smartphone") keepPhoneAwake(d);
@@ -555,6 +632,7 @@ async function playCard() {
     const d = device;
     say("Starting…", "Sending the song to " + d.name + ".");
     const body = { uris: ["spotify:track:" + track], position_ms: 0 };
+    clipReset(0);
     try {
       await api("PUT", "/me/player/play?device_id=" + encodeURIComponent(d.id), body);
     } catch (e) {
@@ -621,6 +699,7 @@ async function onCard() {
   const previousMode = mode;
   track = readTrackFromHash();
   started = false;
+  clipReset(0);
   run++;
   toggle(ui.devices, false);
   setMode(track ? "ready" : "idle");
